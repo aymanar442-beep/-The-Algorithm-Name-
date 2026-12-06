@@ -228,7 +228,7 @@ export class Bet23BehavioralProtector {
       };
     }
 
-    const isEmotionalSpike = clickHz > 2.5 || this.clickTimestamps.length >= 6;
+    const isEmotionalSpike = clickHz > 4.5 || this.clickTimestamps.length >= 15;
     if (isEmotionalSpike) {
       this.engageCooldown30Min();
       return {
@@ -238,7 +238,8 @@ export class Bet23BehavioralProtector {
       };
     }
 
-    const stressIndex = Math.min(1.0, this.clickTimestamps.length / 6.0);
+    // Normal human clicks (<= 2.5Hz) represent calm legitimate activity -> 0 stress
+    const stressIndex = clickHz > 2.5 ? Math.min(1.0, (clickHz - 2.5) / 2.5) : 0;
     return {
       isLocked: false,
       remainingSeconds: 0,

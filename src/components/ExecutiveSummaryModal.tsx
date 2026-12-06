@@ -1,6 +1,7 @@
 import React from 'react';
 import { Cpu, TrendingUp, X } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import shaheenApexLogo from '../assets/images/shaheen_apex_1792143066162.jpg';
 
 export interface ExecutiveSummaryModalProps {
   isOpen: boolean;
@@ -47,7 +48,7 @@ export const ExecutiveSummaryModal: React.FC<ExecutiveSummaryModalProps> = ({ is
         <div className="space-y-2">
           <h2 className="text-2xl md:text-3xl font-black tracking-tight text-white flex items-center gap-3">
             <img 
-              src="/src/assets/images/shaheen_apex_1792143066162.jpg" 
+              src={shaheenApexLogo} 
               alt="Shaheen Apex" 
               className="w-12 h-12 rounded-xl object-cover border-2 border-amber-400/80 shadow-md inline-block align-middle" 
             />
@@ -153,7 +154,7 @@ export const ExecutiveSummaryModal: React.FC<ExecutiveSummaryModalProps> = ({ is
                   <YAxis stroke="#9ca3af" unit="B$" />
                   <Tooltip 
                     contentStyle={{ backgroundColor: "#0b1329", borderColor: "#0070ba", borderRadius: "12px", color: "#fff", fontSize: "12px" }}
-                    formatter={(value: any) => [`$\${value} Billion`, ""]}
+                    formatter={(value: any) => [`$${value} Billion`, ""]}
                   />
                   <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "10px" }} />
                   <Line type="monotone" dataKey="netSavings" name="Net Annual Savings ($B)" stroke="#10b981" strokeWidth={3} dot={{ r: 6, fill: "#10b981" }} />

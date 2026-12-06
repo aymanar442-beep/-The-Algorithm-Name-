@@ -7,6 +7,7 @@ import {
   Shield, Flame, Lock, Crown
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { cloudTelemetry } from '../services/cloudTelemetry';
 
 export interface SubscriptionPlan {
   id: string;
@@ -90,10 +91,23 @@ export const SubscriptionManager: React.FC = () => {
   });
   const [loading, setLoading] = useState<boolean>(false);
 
+  useEffect(() => {
+    return cloudTelemetry.subscribeVaultState((vault) => {
+      const matched = SUBSCRIPTION_PLANS.find((p) => p.id === vault.activeTierId);
+      if (matched) {
+        setSubscription((prev) => ({
+          ...prev,
+          tierId: matched.id,
+          role: matched.roleGranted
+        }));
+      }
+    });
+  }, []);
+
   const handleSelectPlan = async (plan: SubscriptionPlan) => {
     setLoading(true);
     try {
-      await new Promise(r => setTimeout(r, 800));
+      await cloudTelemetry.updateVaultTier(plan.id);
       setSubscription({
         status: 'active',
         tierId: plan.id,
@@ -101,7 +115,7 @@ export const SubscriptionManager: React.FC = () => {
         autoRenew: true,
         currentPeriodEnd: Date.now() + 30 * 24 * 60 * 60 * 1000
       });
-      toast.success(`✅ Account successfully upgraded to "${plan.name}" with Sovereign Shield active!`);
+      toast.success(`✅ Account successfully upgraded & saved to Cloud for "${plan.name}"!`);
     } catch (err) {
       toast.error('Error processing upgrade.');
     } finally {

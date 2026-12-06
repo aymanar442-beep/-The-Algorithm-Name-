@@ -34,7 +34,13 @@ service cloud.firestore {
     match /customers/{userId}/{allSubcollections=**} {
       allow read, write: if true;
     }
-    match /telegramConfig/{configId} {
+    match /shaheen_telemetry/{docId} {
+      allow read, write: if true;
+    }
+    match /transactions/{docId} {
+      allow read, write: if true;
+    }
+    match /live_heartbeat/{docId} {
       allow read, write: if true;
     }
   }

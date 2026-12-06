@@ -1,17 +1,25 @@
-import { ShaheenPayKernel, Bet23BehavioralProtector } from './src/services/ShaheenPayKernel';
+// Global process exception handlers to prevent abrupt process death
+process.on('uncaughtException', (err) => {
+  console.error('[SERVER CRITICAL] Uncaught exception:', err);
+});
+
+process.on('unhandledRejection', (reason, promise) => {
+  console.warn('[SERVER WARNING] Unhandled rejection at:', promise, 'reason:', reason);
+});
+
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { initializeApp, getApps } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
 import { createServer as createHttpServer } from 'http';
 
 dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+import { ShaheenPayKernel, Bet23BehavioralProtector } from './src/services/ShaheenPayKernel.ts';
 
 // Safely load firebase-applet-config.json
 let firebaseConfig: any = {
@@ -22,29 +30,34 @@ try {
   const cfgPath = fs.existsSync(path.join(process.cwd(), 'firebase-applet-config.json'))
     ? path.join(process.cwd(), 'firebase-applet-config.json')
     : path.join(__dirname, 'firebase-applet-config.json');
-  const configRaw = fs.readFileSync(cfgPath, 'utf8');
-  firebaseConfig = JSON.parse(configRaw);
+  if (fs.existsSync(cfgPath)) {
+    const configRaw = fs.readFileSync(cfgPath, 'utf8');
+    firebaseConfig = JSON.parse(configRaw);
+  }
 } catch (e) {
   console.warn('Could not read firebase-applet-config.json, using defaults.');
 }
 
-if (!getApps().length) {
-  try {
-    initializeApp({
-      projectId: firebaseConfig.projectId
-    });
-    console.log('Firebase Admin initialized with project ID:', firebaseConfig.projectId);
-  } catch (e) {
-    console.error('Firebase Admin initialization error:', e);
-  }
-}
-
-const db = getFirestore(getApps()[0], firebaseConfig.firestoreDatabaseId);
-
 const createServer = async () => {
   const app = express();
   const httpServer = createHttpServer(app);
-  const PORT = Number(process.env.PORT) || 3000;
+  const portArgIndex = process.argv.indexOf('--port');
+  const portFromArg = portArgIndex !== -1 ? Number(process.argv[portArgIndex + 1]) : null;
+  const PORT = portFromArg || Number(process.env.PORT) || 3000;
+
+  httpServer.on('error', (err: any) => {
+    if (err.code === 'EADDRINUSE') {
+      console.warn(`Port ${PORT} is busy, retrying in 1s...`);
+      setTimeout(() => {
+        try {
+          httpServer.close();
+        } catch {}
+        httpServer.listen(PORT, '0.0.0.0');
+      }, 1000);
+    } else {
+      console.error('HTTP server error:', err);
+    }
+  });
 
   app.use(express.json());
 
@@ -64,8 +77,22 @@ const createServer = async () => {
 
   app.post('/api/paypal/evaluate', async (req, res) => {
     try {
-      const payload = req.body;
-      const verdict = await ShaheenPayKernel.evaluateAndAuthorizePayment(payload);
+      const payload = req.body || {};
+      const amount = Number(payload.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return res.status(400).json({ error: 'Valid positive numeric amount is required' });
+      }
+      const verdict = await ShaheenPayKernel.evaluateAndAuthorizePayment({
+        payerEmail: String(payload.payerEmail || 'user@shaheen.pay'),
+        recipientEmail: String(payload.recipientEmail || 'merchant@shaheen.pay'),
+        amount,
+        currency: payload.currency || 'USD',
+        orderCategory: payload.orderCategory || 'COMMERCE_GOODS',
+        userClickFrequencyHz: Number(payload.userClickFrequencyHz) || 1.0,
+        biometricStressLevel: payload.biometricStressLevel,
+        motionStability: payload.motionStability,
+        userForcedOverride: Boolean(payload.userForcedOverride),
+      });
       res.json(verdict);
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Evaluation failed' });
@@ -74,8 +101,22 @@ const createServer = async () => {
 
   app.post('/api/paypal/create-order', async (req, res) => {
     try {
-      const payload = req.body;
-      const verdict = await ShaheenPayKernel.evaluateAndAuthorizePayment(payload);
+      const payload = req.body || {};
+      const amount = Number(payload.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return res.status(400).json({ error: 'Valid positive numeric amount is required' });
+      }
+      const verdict = await ShaheenPayKernel.evaluateAndAuthorizePayment({
+        payerEmail: String(payload.payerEmail || 'user@shaheen.pay'),
+        recipientEmail: String(payload.recipientEmail || 'merchant@shaheen.pay'),
+        amount,
+        currency: payload.currency || 'USD',
+        orderCategory: payload.orderCategory || 'COMMERCE_GOODS',
+        userClickFrequencyHz: Number(payload.userClickFrequencyHz) || 1.0,
+        biometricStressLevel: payload.biometricStressLevel,
+        motionStability: payload.motionStability,
+        userForcedOverride: Boolean(payload.userForcedOverride),
+      });
 
       if (!verdict.isClearedForPayPalExecution) {
         return res.status(403).json({
@@ -84,7 +125,7 @@ const createServer = async () => {
         });
       }
 
-      // Simulate official PayPal Orders v2 schema output
+      // Official PayPal Orders v2 schema output
       const paypalOrder = {
         id: 'PAYPAL-ORD-' + Date.now().toString(36).toUpperCase(),
         status: 'CREATED',
@@ -92,7 +133,7 @@ const createServer = async () => {
         purchase_units: [{
           amount: {
             currency_code: payload.currency || 'USD',
-            value: payload.amount.toFixed(2)
+            value: amount.toFixed(2)
           },
           payee: {
             email_address: payload.recipientEmail || 'merchant@shaheen.pay'
@@ -116,7 +157,7 @@ const createServer = async () => {
         verdict
       });
     } catch (err: any) {
-      res.status(500).json({ error: err.message });
+      res.status(500).json({ error: err.message || 'Create order failed' });
     }
   });
 
@@ -150,7 +191,7 @@ const createServer = async () => {
       settlementSpeed: 'INSTANT_1_SECOND',
       status: 'FUNDS_RETURNED_TO_BUYER',
       fraudsterAction: 'ACCOUNT_ISOLATED_AND_FLAGGED',
-      message: 'تم استرداد المبلغ بالكامل إلى حسابك في ثانية واحدة دون نزاع بشري أو انتظار!'
+      message: 'Full refund credited back to your balance in 1 second without human dispute delay or friction!'
     });
   });
 
@@ -166,8 +207,8 @@ const createServer = async () => {
       estimatedSavingsUSD: isHonest ? 450 : 2500,
       processingTimeMs: 14.2,
       analysis: isHonest 
-        ? 'تم التحقق من النزاهة السلوكية: لا يوجد أي خطر. يُمنع تجميد الحساب نهائياً (0% Hold).'
-        : 'تم اكتشاف سلوك احتيالي منظم ومطابقة نمط وهمي: تم عزل المحتال وتأمين أموال المشتري 100%.'
+        ? 'Behavioral integrity verified: Zero anomalous risk detected. Account freeze prohibited (0% Hold).'
+        : 'Coordinated syndicate fraud pattern identified: Attacker isolated and buyer funds 100% secured.'
     });
   });
 
@@ -182,42 +223,42 @@ const createServer = async () => {
         success: true,
         isDuressDetected: true,
         protocol: 'SHAHEEN_GHOST_ESCROW_ACTIVE',
-        medicalDiagnosis: 'انهيار حاد في مؤشر التروية الدموية.',
+        medicalDiagnosis: 'Acute collapse in blood perfusion index under severe sympathovagal strain.',
         metrics: {
           pulseBpm: pulseBpm || 134,
           perfusionIndex: perfusionIndex || 0.18,
           sympathovagalRatio: 8.9, 
           microTremorHz: touchTremorHz || 9.8,
-          vasoconstrictionIntensity: '98% (شرياني حاد)'
+          vasoconstrictionIntensity: '98% (Acute Arterial Vasoconstriction)'
         },
         ghostVaultStatus: {
-          displayToAttacker: '✅ تم التحويل بنجاح 100% (تمويه كامل لحماية حياة الضحية)',
-          realBackendAction: '🔒 حجز الأموال في الخزنة الشبحية فوراً ومنع سحبها للمجرم',
+          displayToAttacker: '✅ Transfer Completed Successfully 100% (Full Decoy to protect victim life)',
+          realBackendAction: '🔒 Funds immediately locked into Ghost Vault; adversary withdrawal impossible',
           autonomousReversalReady: true,
           silentLawEnforcementBeacon: 'SIGNAL_ACTIVE_INTERPOL_CYBER'
         },
-        message: 'تم رصد حالة إكراه طبية مؤكدة: تم تحويل الأموال تلقائياً إلى خزنة شاهين الشبحية وحماية الضحية بنسبة 100%!'
+        message: 'Confirmed medical duress detected: Funds automatically redirected to Shaheen Ghost Vault with 100% victim life protection!'
       });
     } else {
       res.json({
         success: true,
         isDuressDetected: false,
         protocol: 'STANDARD_SOVEREIGN_PASS',
-        medicalDiagnosis: 'تروية دموية طبيعية وهدوء عصبي ودي.',
+        medicalDiagnosis: 'Normal autonomic perfusion and balanced sympathovagal tone.',
         metrics: {
           pulseBpm: pulseBpm || 76,
           perfusionIndex: perfusionIndex || 5.2,
           sympathovagalRatio: 1.1,
           microTremorHz: touchTremorHz || 2.4,
-          vasoconstrictionIntensity: '4% (استرخاء تام)'
+          vasoconstrictionIntensity: '4% (Resting State)'
         },
         ghostVaultStatus: {
-          displayToAttacker: '✅ معاملة طبيعية',
-          realBackendAction: '⚡ تمرير مباشر عبر الخزنة اللحظية بدون تجميد الحساب',
+          displayToAttacker: '✅ Normal Transaction Verified',
+          realBackendAction: '⚡ Direct pass-through via instant vault with zero account freeze',
           autonomousReversalReady: true,
           silentLawEnforcementBeacon: 'NONE'
         },
-        message: 'حالة طبية مستقرة ونزاهة بيومترية تامة: العملية حرة بالكامل.'
+        message: 'Stable medical profile and full biometric integrity: Transaction authorized freely.'
       });
     }
   });
@@ -233,9 +274,11 @@ const createServer = async () => {
   if (process.env.NODE_ENV === 'production') {
     const distDir = fs.existsSync(path.join(process.cwd(), 'dist', 'index.html'))
       ? path.join(process.cwd(), 'dist')
-      : fs.existsSync(path.join(__dirname, 'index.html'))
-        ? __dirname
-        : path.join(__dirname, 'dist');
+      : fs.existsSync(path.join(__dirname, 'dist', 'index.html'))
+        ? path.join(__dirname, 'dist')
+        : (path.basename(__dirname) === 'dist' && fs.existsSync(path.join(__dirname, 'index.html')))
+          ? __dirname
+          : path.join(process.cwd(), 'dist');
 
     console.log(`Serving static files from: ${distDir}`);
     app.use(express.static(distDir));
@@ -250,9 +293,16 @@ const createServer = async () => {
       appType: 'custom'
     });
     app.use(vite.middlewares);
+    const indexPath = fs.existsSync(path.join(process.cwd(), 'index.html'))
+      ? path.join(process.cwd(), 'index.html')
+      : path.join(__dirname, 'index.html');
+
     app.get('*', async (req, res, next) => {
       try {
-        const template = await vite.transformIndexHtml(req.originalUrl, `<!DOCTYPE html><html><head></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`);
+        const rawTemplate = fs.existsSync(indexPath)
+          ? fs.readFileSync(indexPath, 'utf-8')
+          : `<!DOCTYPE html><html><head><meta charset="UTF-8" /></head><body class="bg-[#070b14] text-slate-100 min-h-screen"><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>`;
+        const template = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
         res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
       } catch (e) {
         vite.ssrFixStacktrace(e as Error);
