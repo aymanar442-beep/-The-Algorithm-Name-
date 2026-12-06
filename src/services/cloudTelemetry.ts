@@ -121,8 +121,14 @@ class CloudTelemetryService {
   private currentVaultState: VaultPersistentState = { ...DEFAULT_VAULT_STATE };
   private unsubscribeSnapshot: (() => void) | null = null;
   private unsubscribeVaultSnapshot: (() => void) | null = null;
+  private handleOnline = () => {
+    void this.testConnection();
+  };
 
   constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleOnline);
+    }
     void this.bootstrap();
   }
 
@@ -439,6 +445,9 @@ class CloudTelemetryService {
   }
 
   public destroy() {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline);
+    }
     if (this.unsubscribeSnapshot) this.unsubscribeSnapshot();
     if (this.unsubscribeVaultSnapshot) this.unsubscribeVaultSnapshot();
   }
