@@ -475,20 +475,23 @@ export const ShaheenPayPalRevolution: React.FC = () => {
   };
 
   const handleTestCloudPing = async () => {
-    const t0 = performance.now();
     toast.loading("⚡ Pinging Google Cloud Firestore...", { id: 'cloud-ping' });
+    const ping = await cloudTelemetry.pingCloudNow();
+    if (!ping.ok) {
+      toast.error(`⚠️ Cloud Firestore unreachable or delayed (${ping.latencyMs}ms). Retrying automatically.`, { id: 'cloud-ping' });
+      return;
+    }
     await cloudTelemetry.recordTransactionToCloud({
       id: `PING-${Date.now().toString().slice(-4)}`,
       sender: 'Damascus Mobile Console',
       recipient: 'Cloud Run Europe-West1',
       amount: 1.00,
       status: 'COMPLETED_ZERO_HOLD',
-      latencyMs: 0.04,
+      latencyMs: ping.latencyMs,
       notes: 'Manual Jury Heartbeat Verification - 100% Online',
       kyberEntropyLevel: 'Lattice Session Verified'
     });
-    const roundTrip = Math.round(performance.now() - t0);
-    toast.success(`🟢 Cloud Connected! Latency: ${roundTrip}ms • Firestore Active • 0 Disconnects Guaranteed.`, { id: 'cloud-ping' });
+    toast.success(`🟢 Cloud Connected! Latency: ${ping.latencyMs}ms • Firestore Active.`, { id: 'cloud-ping' });
   };
 
   return (
@@ -578,7 +581,13 @@ export const ShaheenPayPalRevolution: React.FC = () => {
             </span>
             <span className="text-emerald-400 font-black uppercase flex items-center gap-1.5">
               <Database size={14} className="text-emerald-400" />
-              <span>CLOUD PERSISTENCE 100% ONLINE</span>
+              <span>
+                {cloudState.status === 'ONLINE'
+                  ? 'CLOUD PERSISTENCE 100% ONLINE'
+                  : cloudState.status === 'CONNECTING'
+                    ? 'CLOUD PERSISTENCE CONNECTING...'
+                    : 'CLOUD PERSISTENCE RECONNECTING...'}
+              </span>
             </span>
             <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded text-[10px] font-bold border border-emerald-500/30">
               {cloudState.region}
@@ -591,7 +600,9 @@ export const ShaheenPayPalRevolution: React.FC = () => {
           <div className="text-gray-300 text-[11px] truncate flex items-center gap-2">
             <span className="text-gray-400">Database:</span>
             <span className="text-cyan-300 font-bold">ai-studio-tradingbotsaas-2c7a2469-09f4-484e-9b37-d1fc4cc5fa19</span>
-            <span className="text-emerald-400 font-bold">● 0 Disconnects (99.999% SLA)</span>
+            <span className={cloudState.status === 'ONLINE' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+              {cloudState.status === 'ONLINE' ? '● Live Sync Active' : '● Reconnecting'}
+            </span>
           </div>
 
           <div className="flex items-center gap-2">

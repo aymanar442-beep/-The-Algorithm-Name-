@@ -1,4 +1,4 @@
-import { db } from '../lib/firebase';
+import { auth, db } from '../lib/firebase';
 import {
   doc,
   setDoc,
@@ -12,6 +12,59 @@ import {
   limit,
   increment
 } from 'firebase/firestore';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): void {
+  const errMsg = error instanceof Error ? error.message : String(error);
+  const errInfo: FirestoreErrorInfo = {
+    error: errMsg,
+    authInfo: {
+      userId: auth.currentUser?.uid ?? null,
+      email: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+
+  if (errMsg.toLowerCase().includes('permission') || errMsg.toLowerCase().includes('insufficient')) {
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+    throw new Error(JSON.stringify(errInfo));
+  }
+  console.warn('Firestore transient notice:', errInfo.operationType, errInfo.path, errMsg);
+}
 
 export interface CloudStatus {
   status: 'ONLINE' | 'CONNECTING' | 'RECONNECTING';
@@ -66,27 +119,97 @@ class CloudTelemetryService {
   };
 
   private currentVaultState: VaultPersistentState = { ...DEFAULT_VAULT_STATE };
-  private intervalId: ReturnType<typeof setInterval> | null = null;
   private unsubscribeSnapshot: (() => void) | null = null;
   private unsubscribeVaultSnapshot: (() => void) | null = null;
 
   constructor() {
-    this.testConnection();
+    void this.bootstrap();
+  }
+
+  private async bootstrap() {
+    await this.testConnection();
     this.initHeartbeat();
     this.initVaultPersistence();
   }
 
-  private async testConnection() {
+  private async testConnection(): Promise<boolean> {
+    const t0 = performance.now();
     try {
-      await getDocFromServer(doc(db, 'live_heartbeat', 'shaheen_node'));
-      this.currentStatus = { ...this.currentStatus, status: 'ONLINE' };
-      this.notifyStatus();
-    } catch (error) {
-      if (error instanceof Error && error.message.includes('the client is offline')) {
-        console.error('Firestore connection check: client is offline. Check Firebase config.');
-        this.currentStatus = { ...this.currentStatus, status: 'RECONNECTING' };
-        this.notifyStatus();
+      const heartbeatDocRef = doc(db, 'live_heartbeat', 'shaheen_node');
+      const snap = await getDocFromServer(heartbeatDocRef);
+      const latency = Math.max(1, Math.round(performance.now() - t0));
+      if (!snap.exists()) {
+        await setDoc(
+          heartbeatDocRef,
+          {
+            nodeId: 'SHAHEEN-FERMAT-NODE-DAMASCUS-01',
+            status: 'HEALTHY',
+            architecture: 'Kyber-1024 Lattice',
+            escrowPolicy: 'Zero-Hold 180-Day Freeze Elimination',
+            lastPulse: serverTimestamp(),
+            uptimeSLA: '99.999%'
+          },
+          { merge: true }
+        );
       }
+      this.currentStatus = {
+        ...this.currentStatus,
+        status: 'ONLINE',
+        pingMs: latency,
+        lastHeartbeat: new Date().toLocaleTimeString()
+      };
+      this.notifyStatus();
+      return true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('the client is offline') || msg.includes('Could not reach Cloud Firestore backend')) {
+        this.currentStatus = {
+          ...this.currentStatus,
+          status: 'RECONNECTING',
+          lastHeartbeat: 'Offline / Retrying'
+        };
+        this.notifyStatus();
+        return false;
+      }
+      handleFirestoreError(error, OperationType.GET, 'live_heartbeat/shaheen_node');
+      return false;
+    }
+  }
+
+  public async pingCloudNow(): Promise<{ ok: boolean; latencyMs: number }> {
+    const t0 = performance.now();
+    try {
+      const heartbeatDocRef = doc(db, 'live_heartbeat', 'shaheen_node');
+      await setDoc(
+        heartbeatDocRef,
+        {
+          nodeId: 'SHAHEEN-FERMAT-NODE-DAMASCUS-01',
+          status: 'HEALTHY',
+          architecture: 'Kyber-1024 Lattice',
+          escrowPolicy: 'Zero-Hold 180-Day Freeze Elimination',
+          lastPulse: serverTimestamp(),
+          uptimeSLA: '99.999%'
+        },
+        { merge: true }
+      );
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      this.currentStatus = {
+        ...this.currentStatus,
+        status: 'ONLINE',
+        pingMs: latencyMs,
+        lastHeartbeat: new Date().toLocaleTimeString()
+      };
+      this.notifyStatus();
+      return { ok: true, latencyMs };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'live_heartbeat/shaheen_node');
+      this.currentStatus = {
+        ...this.currentStatus,
+        status: 'RECONNECTING',
+        lastHeartbeat: 'Connection Delayed'
+      };
+      this.notifyStatus();
+      return { ok: false, latencyMs: Math.round(performance.now() - t0) };
     }
   }
 
@@ -109,43 +232,11 @@ class CloudTelemetryService {
           }
         },
         (error) => {
-          console.warn('Firestore live listener soft reconnect:', error);
           this.currentStatus = { ...this.currentStatus, status: 'RECONNECTING' };
           this.notifyStatus();
+          handleFirestoreError(error, OperationType.GET, 'live_heartbeat/shaheen_node');
         }
       );
-
-      const sendPulse = async () => {
-        try {
-          const t0 = performance.now();
-          await setDoc(
-            heartbeatDocRef,
-            {
-              nodeId: 'SHAHEEN-FERMAT-NODE-DAMASCUS-01',
-              status: 'HEALTHY',
-              architecture: 'Kyber-1024 Lattice',
-              escrowPolicy: 'Zero-Hold 180-Day Freeze Elimination',
-              lastPulse: serverTimestamp(),
-              uptimeSLA: '99.999%'
-            },
-            { merge: true }
-          );
-          const latency = Math.max(1, Math.round(performance.now() - t0));
-
-          this.currentStatus = {
-            ...this.currentStatus,
-            status: 'ONLINE',
-            pingMs: latency < 5000 ? latency : 24,
-            lastHeartbeat: new Date().toLocaleTimeString()
-          };
-          this.notifyStatus();
-        } catch (e) {
-          console.warn('Heartbeat write retry queued:', e);
-        }
-      };
-
-      sendPulse();
-      this.intervalId = setInterval(sendPulse, 20000);
     } catch (err) {
       console.warn('CloudTelemetry init warning:', err);
     }
@@ -168,18 +259,22 @@ class CloudTelemetryService {
             };
             this.notifyVault();
           } else {
-            await setDoc(
-              vaultDocRef,
-              {
-                ...DEFAULT_VAULT_STATE,
-                updatedAt: serverTimestamp()
-              },
-              { merge: true }
-            );
+            try {
+              await setDoc(
+                vaultDocRef,
+                {
+                  ...DEFAULT_VAULT_STATE,
+                  updatedAt: serverTimestamp()
+                },
+                { merge: true }
+              );
+            } catch (err) {
+              handleFirestoreError(err, OperationType.WRITE, 'settings/sovereign_vault_state');
+            }
           }
         },
         (error) => {
-          console.warn('Vault state listener fallback:', error);
+          handleFirestoreError(error, OperationType.GET, 'settings/sovereign_vault_state');
         }
       );
     } catch (err) {
@@ -241,7 +336,7 @@ class CloudTelemetryService {
       }
       await setDoc(vaultDocRef, payload, { merge: true });
     } catch (e) {
-      console.warn('Vault balance persistence error:', e);
+      handleFirestoreError(e, OperationType.WRITE, 'settings/sovereign_vault_state');
     }
   }
 
@@ -264,7 +359,7 @@ class CloudTelemetryService {
         { merge: true }
       );
     } catch (e) {
-      console.warn('Vault tier persistence error:', e);
+      handleFirestoreError(e, OperationType.WRITE, 'settings/sovereign_vault_state');
     }
   }
 
@@ -287,11 +382,11 @@ class CloudTelemetryService {
         { merge: true }
       );
     } catch (e) {
-      console.warn('Vault reset persistence error:', e);
+      handleFirestoreError(e, OperationType.WRITE, 'settings/sovereign_vault_state');
     }
   }
 
-  public async recordTransactionToCloud(tx: Omit<LiveCloudTransaction, 'timestamp'>): Promise<void> {
+  public async recordTransactionToCloud(tx: Omit<LiveCloudTransaction, 'timestamp'>): Promise<boolean> {
     try {
       const colRef = collection(db, 'transactions');
       await addDoc(colRef, {
@@ -301,8 +396,10 @@ class CloudTelemetryService {
         settlementTime: `${tx.latencyMs}ms`,
         zeroHoldVerified: true
       });
+      return true;
     } catch (e) {
-      console.warn('Transaction cloud write error:', e);
+      handleFirestoreError(e, OperationType.CREATE, 'transactions');
+      return false;
     }
   }
 
@@ -333,7 +430,7 @@ class CloudTelemetryService {
           }
         },
         (err) => {
-          console.warn('Transaction stream fallback:', err);
+          handleFirestoreError(err, OperationType.LIST, 'transactions');
         }
       );
     } catch (e) {
@@ -342,7 +439,6 @@ class CloudTelemetryService {
   }
 
   public destroy() {
-    if (this.intervalId) clearInterval(this.intervalId);
     if (this.unsubscribeSnapshot) this.unsubscribeSnapshot();
     if (this.unsubscribeVaultSnapshot) this.unsubscribeVaultSnapshot();
   }
